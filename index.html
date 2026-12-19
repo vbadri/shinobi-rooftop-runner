@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shinobi Rooftop Runner</title>
+  <style>
+    body {
+      margin: 0;
+      background: #0b0b1e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: monospace;
+      color: #f5d78e;
+    }
+    canvas {
+      border: 4px solid #2a2a55;
+      max-width: 100%;
+    }
+    p { opacity: 0.7; }
+  </style>
+</head>
+<body>
+  <canvas id="game" width="800" height="400"></canvas>
+  <p>SPACE = Jump &nbsp;•&nbsp; Z = Katana (cuts bamboo, not TNT!)</p>
+
+  <script>
+    // =====================================================
+    //  GAME_CONFIG — change these numbers and see what happens!
+    // =====================================================
+    const GAME_CONFIG = {
+      gravity: 0.6,       // how hard the ninja gets pulled down each frame
+      jumpPower: 12,      // how fast the ninja shoots up when jumping
+      gameSpeed: 6,       // how fast the obstacles slide toward the ninja
+      obstacleGap: 300,   // smallest distance (in pixels) between obstacles
+      randomGap: 400,     // up to this much EXTRA random space between obstacles
+      katanaReach: 70,   // how far in front of the ninja the katana can slice
+      slashFrames: 12     // how many frames one katana swing lasts
+    };
+
+    // ---------- Canvas setup ----------
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const groundY = 330; // the y-coordinate of the rooftop surface
+
+    // ---------- The ninja ----------
+    // x and y are the top-left corner of the ninja's box.
+    // velocityY is how fast the ninja is moving up or down.
+    const ninja = {
+      x: 100,
+      y: groundY - 40,
+      width: 40,
+      height: 40,
+      velocityY: 0,
+      onGround: true
+    };
+
+    // ---------- Game state ----------
+    let obstacles = [];   // list of TNT and bamboo obstacles on screen
+    let score = 0;        // distance the ninja has run
+    let gameOver = false;
+    let roofOffset = 0;   // used to make the roof tiles scroll
+    let nextGap = GAME_CONFIG.obstacleGap; // random space before the next obstacle
+    let slashTimer = 0;   // counts down while the katana is swinging (0 = not swinging)
+
+    // Make 60 random stars once, so they don't flicker
+    const stars = [];
+    for (let i = 0; i < 60; i++) {
+      stars.push({ x: Math.random() * 800, y: Math.random() * 250 });
+    }
+
+    // ---------- Keyboard ----------
+    document.addEventListener("keydown", function (event) {
+      if (event.code === "Space") {
+        event.preventDefault(); // stop the page from scrolling
+        if (gameOver) {
+          restartGame();
+        } else if (ninja.onGround) {
+          ninja.velocityY = -GAME_CONFIG.jumpPower; // negative = up!
+          ninja.onGround = false;
+        }
+      }
+      // Z = swing the katana (only if not already swinging)
+      if (event.code === "KeyZ" && !gameOver && slashTimer === 0) {
+        slashTimer = GAME_CONFIG.slashFrames;
+      }
+    });
+
+    function restartGame() {
+      obstacles = [];
+      score = 0;
+      ninja.y = groundY - ninja.height;
+      ninja.velocityY = 0;
+      ninja.onGround = true;
+      slashTimer = 0;
+      nextGap = GAME_CONFIG.obstacleGap;
+      gameOver = false;
+    }
+
+    // The katana's invisible hitbox: a box right in front of the ninja
+    function katanaHitbox() {
+      return {
+        x: ninja.x + ninja.width,
+        y: ninja.y - 10,
+        width: GAME_CONFIG.katanaReach,
+        height: ninja.height + 20
+      };
+    }
+
+    // ---------- Making obstacles ----------
+    function addObstacle() {
+      const isTNT = Math.random() < 0.5;
+      const height = isTNT ? 40 : 70; // bamboo is taller than TNT
+      obstacles.push({
+        x: canvas.width,
+        y: groundY - height,
+        width: isTNT ? 40 : 20,
+        height: height,
+        type: isTNT ? "tnt" : "bamboo",
+        sliced: false
+      });
+      // Roll the dice ONCE for how far away the next obstacle will be
+      nextGap = GAME_CONFIG.obstacleGap + Math.random() * GAME_CONFIG.randomGap;
+    }
+
+    // ---------- Hitbox check (AABB collision) ----------
+    // Two boxes overlap only if they overlap left-right AND up-down.
+    function isTouching(a, b) {
+      return a.x < b.x + b.width &&
+             a.x + a.width > b.x &&
+             a.y < b.y + b.height &&
+             a.y + a.height > b.y;
+    }
+
+    // ---------- UPDATE: move everything ----------
+    function update() {
+      if (gameOver) return;
+
+      // Gravity pulls the ninja down a little more every frame
+      ninja.velocityY += GAME_CONFIG.gravity;
+      ninja.y += ninja.velocityY;
+
+      // Land on the roof
+      if (ninja.y + ninja.height >= groundY) {
+        ninja.y = groundY - ninja.height;
+        ninja.velocityY = 0;
+        ninja.onGround = true;
+      }
+
+      // Add a new obstacle when the last one is far enough away
+      const last = obstacles[obstacles.length - 1];
+      if (!last || last.x < canvas.width - nextGap) {
+        addObstacle();
+      }
+
+      // Count down the katana swing
+      if (slashTimer > 0) slashTimer--;
+
+      // Slide obstacles left, slice bamboo, and check for crashes
+      for (const obstacle of obstacles) {
+        obstacle.x -= GAME_CONFIG.gameSpeed;
+
+        // Katana cuts bamboo down to a tiny, harmless stump (TNT can't be cut!)
+        if (slashTimer > 0 && obstacle.type === "bamboo" && !obstacle.sliced &&
+            isTouching(katanaHitbox(), obstacle)) {
+          obstacle.sliced = true;
+          obstacle.height = 10;
+          obstacle.y = groundY - 10;
+        }
+
+        if (!obstacle.sliced && isTouching(ninja, obstacle)) {
+          gameOver = true;
+        }
+      }
+
+      // Remove obstacles that went off the left side of the screen
+      obstacles = obstacles.filter(o => o.x + o.width > 0);
+
+      // Scroll the roof tiles and count distance
+      roofOffset = (roofOffset + GAME_CONFIG.gameSpeed) % 40;
+      score += GAME_CONFIG.gameSpeed / 10;
+    }
+
+    // ---------- DRAW: paint everything ----------
+    function drawSky() {
+      ctx.fillStyle = "#14143a"; // deep indigo
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = "white";
+      for (const star of stars) {
+        ctx.fillRect(star.x, star.y, 2, 2);
+      }
+
+      // Full moon
+      ctx.fillStyle = "#f6f1c7";
+      ctx.beginPath();
+      ctx.arc(650, 80, 40, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawRoof() {
+      // Roof body
+      ctx.fillStyle = "#3b3b4f";
+      ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
+      // Dark tile lines that scroll left
+      ctx.fillStyle = "#2a2a3a";
+      for (let x = -roofOffset; x < canvas.width; x += 40) {
+        ctx.fillRect(x, groundY, 4, canvas.height - groundY);
+      }
+      // Red edge along the top of the roof
+      ctx.fillStyle = "#a8322d";
+      ctx.fillRect(0, groundY, canvas.width, 6);
+    }
+
+    function drawNinja() {
+      const n = ninja;
+      ctx.fillStyle = "#1f2a5a"; // dark blue body
+      ctx.fillRect(n.x, n.y, n.width, n.height);
+      ctx.fillStyle = "#f1c27d"; // skin-colored eye slit
+      ctx.fillRect(n.x + 6, n.y + 10, 28, 8);
+      ctx.fillStyle = "black";   // eyes
+      ctx.fillRect(n.x + 22, n.y + 12, 4, 4);
+      ctx.fillRect(n.x + 30, n.y + 12, 4, 4);
+      ctx.fillStyle = "#c0392b"; // red headband
+      ctx.fillRect(n.x, n.y + 4, n.width, 4);
+      ctx.fillRect(n.x - 10, n.y + 4, 10, 4); // headband tail
+    }
+
+    // Draws the handle and gold guard. The blade points along +x.
+    function drawHilt() {
+      ctx.fillStyle = "#2d1b14";               // dark handle
+      ctx.fillRect(-16, -3, 16, 6);
+      ctx.fillStyle = "#c9a26b";               // criss-cross wrap pattern
+      for (let i = -14; i < 0; i += 4) {
+        ctx.fillRect(i, -1, 2, 2);
+      }
+      ctx.fillStyle = "#d4af37";               // gold guard (tsuba)
+      ctx.fillRect(-1, -6, 4, 12);
+    }
+
+    // Draws a slightly curved, shiny blade of a given length.
+    function drawBlade(length) {
+      const shine = ctx.createLinearGradient(0, -3, 0, 3);
+      shine.addColorStop(0, "#ffffff");
+      shine.addColorStop(1, "#8395a7");
+      ctx.fillStyle = shine;
+      ctx.beginPath();
+      ctx.moveTo(3, -2);
+      ctx.quadraticCurveTo(length / 2, -5, length, -4);  // curved back edge
+      ctx.lineTo(length - 8, 2);                         // pointy tip
+      ctx.quadraticCurveTo(length / 2, 1, 3, 2);         // sharp edge
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawKatana() {
+      const n = ninja;
+      const reach = GAME_CONFIG.katanaReach;
+
+      if (slashTimer > 0) {
+        // progress goes from 0 (start of swing) to 1 (end of swing)
+        const progress = 1 - slashTimer / GAME_CONFIG.slashFrames;
+        const startAngle = -1.4;                  // blade pointing up
+        const angle = startAngle + progress * 2.3; // ...sweeping down in front
+        const handX = n.x + n.width - 4;
+        const handY = n.y + 24;
+
+        // Glowing crescent trail that the blade leaves behind
+        ctx.fillStyle = "rgba(170, 220, 255, " + (0.5 * (1 - progress)) + ")";
+        ctx.beginPath();
+        ctx.arc(handX, handY, reach, startAngle, angle);
+        ctx.arc(handX, handY, reach * 0.5, angle, startAngle, true);
+        ctx.closePath();
+        ctx.fill();
+
+        // The sword itself, turned to the current angle
+        ctx.save();
+        ctx.translate(handX, handY);
+        ctx.rotate(angle);
+        drawBlade(reach);
+        drawHilt();
+        ctx.restore();
+      } else {
+        // Resting: hilt peeks over the ninja's shoulder (blade hidden behind)
+        ctx.save();
+        ctx.translate(n.x + 8, n.y + 4);
+        ctx.rotate(0.9); // tilt it so the handle sticks up and back
+        drawHilt();
+        ctx.restore();
+      }
+    }
+
+    function drawObstacles() {
+      for (const o of obstacles) {
+        if (o.type === "tnt") {
+          ctx.fillStyle = "#d63031";
+          ctx.fillRect(o.x, o.y, o.width, o.height);
+          ctx.fillStyle = "white";
+          ctx.fillRect(o.x, o.y + 14, o.width, 12);
+          ctx.fillStyle = "black";
+          ctx.font = "bold 11px monospace";
+          ctx.fillText("TNT", o.x + 9, o.y + 24);
+        } else if (o.sliced) {
+          ctx.fillStyle = "#4caf50"; // little leftover stump
+          ctx.fillRect(o.x, o.y, o.width, o.height);
+          ctx.fillStyle = "#c8e6c9"; // fresh cut on top
+          ctx.fillRect(o.x, o.y, o.width, 3);
+        } else {
+          ctx.fillStyle = "#4caf50";
+          ctx.fillRect(o.x, o.y, o.width, o.height);
+          ctx.fillStyle = "#2e7d32"; // bamboo joints
+          ctx.fillRect(o.x, o.y + 20, o.width, 4);
+          ctx.fillRect(o.x, o.y + 45, o.width, 4);
+        }
+      }
+    }
+
+    function drawScore() {
+      ctx.fillStyle = "#f5d78e";
+      ctx.font = "bold 20px monospace";
+      ctx.fillText("SCORE: " + Math.floor(score), 20, 35);
+    }
+
+    function drawGameOver() {
+      ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#ff6b6b";
+      ctx.font = "bold 48px monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("GAME OVER", canvas.width / 2, 180);
+      ctx.fillStyle = "white";
+      ctx.font = "20px monospace";
+      ctx.fillText("Press SPACE to try again", canvas.width / 2, 230);
+      ctx.textAlign = "left";
+    }
+
+    function draw() {
+      drawSky();
+      drawRoof();
+      drawObstacles();
+      drawNinja();
+      drawKatana();
+      drawScore();
+      if (gameOver) drawGameOver();
+    }
+
+    // ---------- THE GAME LOOP ----------
+    // Runs about 60 times per second: move things, then draw them.
+    let lastFrameTime = 0;
+    function gameLoop(time) {
+      // Skip extra frames on fast screens so the game stays at ~60 FPS
+      if (time - lastFrameTime >= 1000 / 61) {
+        lastFrameTime = time;
+        update();
+        draw();
+      }
+      requestAnimationFrame(gameLoop);
+    }
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
