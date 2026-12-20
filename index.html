@@ -122,7 +122,7 @@
       <button id="shurikenBtn">✴️</button>
     </div>
   </div>
-  <p class="keyboardHelp">SPACE = Jump (press twice to double jump) &nbsp;•&nbsp; X = Shuriken &nbsp;•&nbsp; Z = Katana</p>
+  <p class="keyboardHelp">SPACE = Jump (press twice to double jump) &nbsp;•&nbsp; X = Shuriken &nbsp;•&nbsp; Z = Katana &nbsp;•&nbsp; M = Sound on/off</p>
   <p class="touchHelp">Tap the game to jump (tap twice to double jump) &nbsp;•&nbsp; ✴️ = Shuriken &nbsp;•&nbsp; ⚔️ = Katana</p>
 
   <script>
@@ -131,7 +131,7 @@
     //  It shows in the bottom-left corner of the game, so you
     //  can check that your phone has the newest one.
     // =====================================================
-    const GAME_VERSION = "v2.2";
+    const GAME_VERSION = "v3.0";
 
     // =====================================================
     //  GAME_CONFIG — change these numbers and see what happens!
@@ -150,7 +150,14 @@
       shurikenSpeed: 12,  // how fast a thrown shuriken flies
       shurikenCooldown: 20, // frames to wait before you can throw again
       lanternPoints: 50,  // bonus for popping a lantern with a shuriken
-      scrollPoints: 100   // bonus for grabbing a golden scroll
+      scrollPoints: 100,  // bonus for grabbing a golden scroll
+
+      // --- Stage 3: looks & sounds ---
+      farLayerSpeed: 0.05,  // Mt. Fuji moves this fraction of the game speed
+      midLayerSpeed: 0.25,  // pine trees & pagodas
+      nearLayerSpeed: 0.5,  // rooftops just behind the ninja
+      blossomCount: 30,     // how many cherry blossom petals fall
+      soundOn: true         // press M to turn sound on/off
     };
 
     // ---------- Canvas setup ----------
@@ -194,28 +201,119 @@
       stars.push({ x: Math.random() * 800, y: Math.random() * 250 });
     }
 
-    // ---------- Keyboard ----------
+    // ---------- Stage 3: looks & juice ----------
+    // Each background layer has its own scroll position (offset).
+    // Far layers move SLOWLY, near layers move FAST. That's parallax!
+    let farOffset = 0;
+    let midOffset = 0;
+    let nearOffset = 0;
+    let runFrame = 0;    // counts up while running, makes legs move
+    let shakeTimer = 0;  // screen shakes while this is above 0
+    let particles = [];  // dust, sparks and bits that fly and fade
+
+    // Cherry blossom petals, made once and recycled forever
+    const blossoms = [];
+    for (let i = 0; i < GAME_CONFIG.blossomCount; i++) {
+      blossoms.push({
+        x: Math.random() * 800,
+        y: Math.random() * 400,
+        fallSpeed: 0.5 + Math.random(),
+        sway: Math.random() * 6,  // where in its side-to-side wiggle it starts
+        spin: Math.random() * 6
+      });
+    }
+
+    // ---------- Sound effects (Web Audio) ----------
+    // No sound files! We make beeps with an "oscillator", a tiny
+    // electronic tone maker. Browsers only allow sound after the
+    // player presses something, so we start it on the first key/tap.
+    let audio = null;
+    function startAudio() {
+      const AudioMaker = window.AudioContext || window.webkitAudioContext;
+      if (!audio && AudioMaker) audio = new AudioMaker();
+      if (audio && audio.state === "suspended") audio.resume();
+    }
+
+    // Play one tone that slides from startFreq to endFreq (in Hz)
+    function beep(startFreq, endFreq, seconds, wave, volume) {
+      if (!GAME_CONFIG.soundOn || !audio) return;
+      const now = audio.currentTime;
+      const tone = audio.createOscillator();
+      const loudness = audio.createGain();
+      tone.type = wave; // "square", "triangle", "sawtooth" or "sine"
+      tone.frequency.setValueAtTime(startFreq, now);
+      tone.frequency.exponentialRampToValueAtTime(endFreq, now + seconds);
+      loudness.gain.setValueAtTime(volume, now);
+      loudness.gain.exponentialRampToValueAtTime(0.001, now + seconds); // fade out
+      tone.connect(loudness);
+      loudness.connect(audio.destination);
+      tone.start(now);
+      tone.stop(now + seconds);
+    }
+
+    const sounds = {
+      jump:   () => beep(300, 700, 0.15, "square", 0.08),
+      throw:  () => beep(1200, 400, 0.12, "triangle", 0.12),
+      slash:  () => beep(2000, 200, 0.15, "sawtooth", 0.06),
+      pop:    () => beep(500, 1500, 0.1, "square", 0.08),
+      scroll: () => { beep(660, 660, 0.08, "square", 0.07);
+                      setTimeout(() => beep(990, 990, 0.12, "square", 0.07), 80); },
+      crash:  () => beep(220, 40, 0.5, "sawtooth", 0.15)
+    };
+
+    // ---------- Particles ----------
+    // Shoots out "count" tiny squares from (x, y) that fly and fade.
+    function addParticles(x, y, count, color, power) {
+      for (let i = 0; i < count; i++) {
+        particles.push({
+          x: x,
+          y: y,
+          vx: (Math.random() - 0.5) * power,  // random left/right speed
+          vy: (Math.random() - 0.8) * power,  // mostly upward
+          life: 30,
+          color: color,
+          size: 2 + Math.random() * 3
+        });
+      }
+    }
+
+    // Ends the game with a crash sound, sparks and a screen shake
+    function crash() {
+      if (gameOver) return;
+      gameOver = true;
+      shakeTimer = 15;
+      sounds.crash();
+      addParticles(ninja.x + 20, ninja.y + 20, 25, "#ff9f43", 8);
+    }
+
     // ---------- Ninja actions ----------
     // Keyboard AND touch both call these, so they work the same way.
     function jump() {
+      startAudio();
       if (gameOver) {
         restartGame();
       } else if (jumpsRemaining > 0) {
         ninja.velocityY = -GAME_CONFIG.jumpPower; // negative = up!
         jumpsRemaining--; // use up one jump
+        sounds.jump();
+        addParticles(ninja.x + 20, groundY, 8, "#8e8ea8", 4); // dust puff
       }
     }
 
     function swingKatana() {
+      startAudio();
       // only if not already swinging
       if (!gameOver && slashTimer === 0) {
         slashTimer = GAME_CONFIG.slashFrames;
+        sounds.slash();
       }
     }
 
     function throwShuriken() {
+      startAudio();
       // only when the cooldown is finished
       if (!gameOver && throwCooldown === 0) {
+        sounds.throw();
         shurikens.push({
           x: ninja.x + ninja.width,
           y: ninja.y,          // thrown from head height
@@ -237,6 +335,7 @@
       }
       if (event.code === "KeyZ") swingKatana();
       if (event.code === "KeyX") throwShuriken();
+      if (event.code === "KeyM") GAME_CONFIG.soundOn = !GAME_CONFIG.soundOn; // ! flips true/false
     });
 
     // ---------- Touch (phones & tablets) ----------
@@ -248,7 +347,10 @@
     });
     // Chrome only allows full screen when a finger LIFTS OFF the screen
     // (touchend), not when it first touches down (touchstart).
-    canvas.addEventListener("touchend", goFullScreen);
+    canvas.addEventListener("touchend", function () {
+      startAudio(); // some phones only allow sound to start on touchend too
+      goFullScreen();
+    });
     document.getElementById("fullscreenBtn").addEventListener("click", goFullScreen);
 
     // Ask the phone to hide its browser bars (full screen) and stay sideways.
@@ -291,6 +393,8 @@
       lanternTimer = 120;
       scrollTimer = 200;
       nextGap = GAME_CONFIG.obstacleGap;
+      particles = [];
+      shakeTimer = 0;
       gameOver = false;
     }
 
@@ -349,6 +453,10 @@
 
       // Land on the roof
       if (ninja.y + ninja.height >= groundY) {
+        // Just landed from a jump? Puff of dust!
+        if (jumpsRemaining < GAME_CONFIG.maxJumps) {
+          addParticles(ninja.x + 20, groundY, 6, "#8e8ea8", 3);
+        }
         ninja.y = groundY - ninja.height;
         ninja.velocityY = 0;
         jumpsRemaining = GAME_CONFIG.maxJumps; // landing refills your jumps
@@ -396,10 +504,12 @@
             lantern.popped = true;
             score += GAME_CONFIG.lanternPoints;
             addPopup(lantern.x, lantern.y, "+" + GAME_CONFIG.lanternPoints);
+            sounds.pop();
+            addParticles(lantern.x + 12, lantern.y + 16, 15, "#ff7043", 6); // sparks
           }
         }
         if (!lantern.popped && isTouching(ninja, lantern)) {
-          gameOver = true;
+          crash();
         }
       }
 
@@ -410,6 +520,8 @@
           scroll.collected = true;
           score += GAME_CONFIG.scrollPoints;
           addPopup(scroll.x, scroll.y, "+" + GAME_CONFIG.scrollPoints);
+          sounds.scroll();
+          addParticles(scroll.x + 13, scroll.y + 9, 12, "#ffd54f", 5); // gold sparkles
         }
       }
 
@@ -435,10 +547,11 @@
           obstacle.sliced = true;
           obstacle.height = 10;
           obstacle.y = groundY - 10;
+          addParticles(obstacle.x + 10, groundY - 40, 14, "#66bb6a", 6); // bamboo bits
         }
 
         if (!obstacle.sliced && isTouching(ninja, obstacle)) {
-          gameOver = true;
+          crash();
         }
       }
 
@@ -446,13 +559,64 @@
       obstacles = obstacles.filter(o => o.x + o.width > 0);
 
       // Scroll the roof tiles and count distance
-      roofOffset = (roofOffset + speed) % 40;
+      roofOffset = (roofOffset + speed) % 160;
       score += speed / 10;
+
+      // PARALLAX: each layer moves at a different fraction of the speed
+      farOffset += speed * GAME_CONFIG.farLayerSpeed;
+      midOffset += speed * GAME_CONFIG.midLayerSpeed;
+      nearOffset += speed * GAME_CONFIG.nearLayerSpeed;
+
+      // Legs move faster when the game is faster
+      runFrame += speed * 0.05;
+    }
+
+    // ---------- UPDATE EFFECTS: runs even after Game Over ----------
+    function updateEffects() {
+      // Particles fly, fall a little (gravity!) and fade
+      for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.2;
+        p.life--;
+      }
+      particles = particles.filter(p => p.life > 0);
+
+      // Blossoms drift down and to the left, wiggling side to side
+      for (const b of blossoms) {
+        b.y += b.fallSpeed;
+        b.x -= 0.5 + Math.sin(b.sway) * 0.8;
+        b.sway += 0.03;
+        b.spin += 0.05;
+        // Fell off the screen? Recycle it back to the top.
+        if (b.y > canvas.height || b.x < -10) {
+          b.y = -10;
+          b.x = Math.random() * (canvas.width + 200);
+        }
+      }
+
+      if (shakeTimer > 0) shakeTimer--;
     }
 
     // ---------- DRAW: paint everything ----------
+    // Draws a picture "tile" over and over, side by side, so a layer
+    // can scroll forever. offset = how far the layer has scrolled.
+    function drawRepeating(offset, tileWidth, drawTile) {
+      const start = -(offset % tileWidth);
+      for (let x = start; x < canvas.width; x += tileWidth) {
+        ctx.save();
+        ctx.translate(x, 0); // move the "pen" so the tile draws at x
+        drawTile();
+        ctx.restore();
+      }
+    }
+
+    // LAYER 0: sky, stars and moon. Too far away to move at all!
     function drawSky() {
-      ctx.fillStyle = "#14143a"; // deep indigo
+      const sky = ctx.createLinearGradient(0, 0, 0, groundY);
+      sky.addColorStop(0, "#0d0d2b");   // dark at the top
+      sky.addColorStop(1, "#2a2560");   // lighter near the horizon
+      ctx.fillStyle = sky;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       ctx.fillStyle = "white";
@@ -460,39 +624,191 @@
         ctx.fillRect(star.x, star.y, 2, 2);
       }
 
-      // Full moon
+      // Full moon with a soft glow
+      ctx.fillStyle = "rgba(246, 241, 199, 0.15)";
+      ctx.beginPath();
+      ctx.arc(650, 80, 60, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = "#f6f1c7";
       ctx.beginPath();
       ctx.arc(650, 80, 40, 0, Math.PI * 2);
       ctx.fill();
     }
 
+    // LAYER 1 (far): Mt. Fuji, moves very slowly
+    function drawFarLayer() {
+      drawRepeating(farOffset, 1000, function () {
+        ctx.fillStyle = "#272a58";        // mountain
+        ctx.beginPath();
+        ctx.moveTo(100, 300);
+        ctx.lineTo(360, 140);
+        ctx.lineTo(440, 140);
+        ctx.lineTo(700, 300);
+        ctx.fill();
+        ctx.fillStyle = "#c9cfe8";        // snowy top
+        ctx.beginPath();
+        ctx.moveTo(360, 140);
+        ctx.lineTo(440, 140);
+        ctx.lineTo(478, 164);
+        ctx.lineTo(450, 158);
+        ctx.lineTo(425, 172);
+        ctx.lineTo(400, 158);
+        ctx.lineTo(375, 172);
+        ctx.lineTo(323, 163);
+        ctx.fill();
+      });
+    }
+
+    // One blocky pine tree: 3 stacked triangles
+    function drawPine(x, height) {
+      for (let i = 0; i < 3; i++) {
+        const w = 30 - i * 7;
+        const top = 300 - height + i * (height / 4);
+        ctx.beginPath();
+        ctx.moveTo(x - w / 2, top + height / 2);
+        ctx.lineTo(x, top);
+        ctx.lineTo(x + w / 2, top + height / 2);
+        ctx.fill();
+      }
+    }
+
+    // LAYER 2 (middle): pine trees and a pagoda
+    function drawMidLayer() {
+      drawRepeating(midOffset, 800, function () {
+        ctx.fillStyle = "#1b1c3f";
+        const trees = [[30, 70], [80, 90], [140, 60], [250, 85], [310, 65],
+                       [460, 80], [520, 95], [720, 75], [770, 60]];
+        for (const t of trees) drawPine(t[0], t[1]);
+
+        // Pagoda: 4 tiers, each a little smaller
+        for (let i = 0; i < 4; i++) {
+          const w = 70 - i * 12;
+          const y = 290 - i * 28;
+          ctx.fillRect(620 - w / 2 + 8, y - 16, w - 16, 18); // walls
+          ctx.beginPath();                                  // wide roof
+          ctx.moveTo(620 - w / 2 - 8, y - 14);
+          ctx.lineTo(620 + w / 2 + 8, y - 14);
+          ctx.lineTo(620 + w / 2 - 6, y - 24);
+          ctx.lineTo(620 - w / 2 + 6, y - 24);
+          ctx.fill();
+        }
+        ctx.fillRect(618, 166, 4, 20); // spire on top
+        ctx.fillRect(0, 300, 800, 30); // ground under the trees
+      });
+    }
+
+    // LAYER 3 (near): rooftops with glowing lanterns, behind the ninja
+    function drawNearLayer() {
+      drawRepeating(nearOffset, 800, function () {
+        const houses = [[20, 160], [230, 120], [400, 180], [640, 140]];
+        for (const h of houses) {
+          const x = h[0], w = h[1];
+          ctx.fillStyle = "#121229";                 // wall
+          ctx.fillRect(x, 285, w, 45);
+          ctx.fillStyle = "#1a1a38";                 // curved roof
+          ctx.beginPath();
+          ctx.moveTo(x - 14, 290);
+          ctx.quadraticCurveTo(x + w / 2, 275, x + w + 14, 290);
+          ctx.lineTo(x + w - 10, 268);
+          ctx.lineTo(x + 10, 268);
+          ctx.fill();
+          // Row of little lanterns under the roof
+          for (let lx = x + 12; lx < x + w - 6; lx += 24) {
+            ctx.fillStyle = "rgba(255, 90, 60, 0.3)"; // glow
+            ctx.fillRect(lx - 3, 292, 12, 14);
+            ctx.fillStyle = "#ff5a3c";
+            ctx.fillRect(lx, 295, 6, 8);
+          }
+        }
+      });
+    }
+
+    // The roof the ninja runs on (moves at full speed)
     function drawRoof() {
-      // Roof body
-      ctx.fillStyle = "#3b3b4f";
+      ctx.fillStyle = "#3b3b4f";                     // roof body
       ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
-      // Dark tile lines that scroll left
-      ctx.fillStyle = "#2a2a3a";
+      ctx.fillStyle = "#2a2a3a";                     // rows of tiles
+      for (let y = groundY + 18; y < canvas.height; y += 16) {
+        ctx.fillRect(0, y, canvas.width, 3);
+      }
       for (let x = -roofOffset; x < canvas.width; x += 40) {
         ctx.fillRect(x, groundY, 4, canvas.height - groundY);
       }
-      // Red edge along the top of the roof
-      ctx.fillStyle = "#a8322d";
+      ctx.fillStyle = "#a8322d";                     // red ridge on top
       ctx.fillRect(0, groundY, canvas.width, 6);
+      ctx.fillStyle = "#d9534f";
+      ctx.fillRect(0, groundY, canvas.width, 2);
+      // Hanging lanterns along the bottom edge
+      for (let x = -roofOffset + 60; x < canvas.width; x += 160) {
+        ctx.fillStyle = "rgba(255, 90, 60, 0.25)";
+        ctx.fillRect(x - 6, 368, 26, 30);
+        ctx.fillStyle = "#e53935";
+        ctx.fillRect(x, 374, 14, 18);
+        ctx.fillStyle = "#212121";
+        ctx.fillRect(x + 2, 372, 10, 3);
+      }
     }
 
+    // ANIMATED ninja: legs and arms swing using Math.sin(runFrame),
+    // which smoothly goes back and forth between -1 and 1.
     function drawNinja() {
       const n = ninja;
-      ctx.fillStyle = "#1f2a5a"; // dark blue body
-      ctx.fillRect(n.x, n.y, n.width, n.height);
-      ctx.fillStyle = "#f1c27d"; // skin-colored eye slit
-      ctx.fillRect(n.x + 6, n.y + 10, 28, 8);
-      ctx.fillStyle = "black";   // eyes
-      ctx.fillRect(n.x + 22, n.y + 12, 4, 4);
-      ctx.fillRect(n.x + 30, n.y + 12, 4, 4);
-      ctx.fillStyle = "#c0392b"; // red headband
-      ctx.fillRect(n.x, n.y + 4, n.width, 4);
-      ctx.fillRect(n.x - 10, n.y + 4, 10, 4); // headband tail
+      const inAir = n.y + n.height < groundY - 1;
+      const swing = inAir ? 0 : Math.sin(runFrame) * 6;
+
+      // Legs
+      ctx.fillStyle = "#151d40";
+      if (inAir) {
+        ctx.fillRect(n.x + 8, n.y + 30, 12, 8);   // tucked up for the jump
+        ctx.fillRect(n.x + 22, n.y + 28, 12, 8);
+      } else {
+        ctx.fillRect(n.x + 12 + swing, n.y + 30, 8, 10);
+        ctx.fillRect(n.x + 20 - swing, n.y + 30, 8, 10);
+      }
+
+      // Back arm, body, belt, front arm
+      ctx.fillRect(n.x + 12 - swing, n.y + 18, 8, 11);
+      ctx.fillStyle = "#1f2a5a";
+      ctx.fillRect(n.x + 8, n.y + 16, 26, 16);
+      ctx.fillStyle = "#3d4b8a";
+      ctx.fillRect(n.x + 8, n.y + 27, 26, 3);
+      ctx.fillStyle = "#26336b";
+      ctx.fillRect(n.x + 24 + swing / 2, n.y + 18, 8, 11);
+
+      // Head with eye slit and eyes
+      ctx.fillStyle = "#1f2a5a";
+      ctx.fillRect(n.x + 6, n.y, 30, 18);
+      ctx.fillStyle = "#f1c27d";
+      ctx.fillRect(n.x + 12, n.y + 7, 22, 6);
+      ctx.fillStyle = "black";
+      ctx.fillRect(n.x + 24, n.y + 8, 3, 3);
+      ctx.fillRect(n.x + 30, n.y + 8, 3, 3);
+
+      // Red headband with a tail that flutters in the wind
+      ctx.fillStyle = "#c0392b";
+      ctx.fillRect(n.x + 6, n.y + 2, 30, 3);
+      ctx.fillRect(n.x - 4, n.y + 2 + Math.sin(runFrame * 1.5) * 2, 10, 3);
+      ctx.fillRect(n.x - 12, n.y + 3 + Math.sin(runFrame * 1.5 + 1) * 3, 8, 3);
+    }
+
+    function drawParticles() {
+      for (const p of particles) {
+        ctx.globalAlpha = p.life / 30; // fade out as life runs down
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, p.size, p.size);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function drawBlossoms() {
+      ctx.fillStyle = "#ffb7c5"; // cherry blossom pink
+      for (const b of blossoms) {
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.spin);
+        ctx.fillRect(-3, -2, 6, 4);
+        ctx.restore();
+      }
     }
 
     // Draws the handle and gold guard. The blade points along +x.
@@ -569,6 +885,13 @@
           ctx.fillStyle = "black";
           ctx.font = "bold 11px monospace";
           ctx.fillText("TNT", o.x + 9, o.y + 24);
+          ctx.fillStyle = "#b71c1c";                  // darker bottom edge
+          ctx.fillRect(o.x, o.y + o.height - 4, o.width, 4);
+          ctx.fillStyle = "#555";                     // fuse
+          ctx.fillRect(o.x + 19, o.y - 6, 2, 6);
+          ctx.fillStyle = Math.random() < 0.5 ? "#ffeb3b" : "#ff9800"; // flickering spark
+          const sparkSize = 3 + Math.random() * 3;
+          ctx.fillRect(o.x + 20 - sparkSize / 2, o.y - 6 - sparkSize, sparkSize, sparkSize);
         } else if (o.sliced) {
           ctx.fillStyle = "#4caf50"; // little leftover stump
           ctx.fillRect(o.x, o.y, o.width, o.height);
@@ -577,9 +900,20 @@
         } else {
           ctx.fillStyle = "#4caf50";
           ctx.fillRect(o.x, o.y, o.width, o.height);
+          ctx.fillStyle = "#81c784"; // shiny left edge
+          ctx.fillRect(o.x + 3, o.y, 3, o.height);
           ctx.fillStyle = "#2e7d32"; // bamboo joints
           ctx.fillRect(o.x, o.y + 20, o.width, 4);
           ctx.fillRect(o.x, o.y + 45, o.width, 4);
+          // Leaves sticking out of the joints
+          ctx.beginPath();
+          ctx.moveTo(o.x + o.width, o.y + 22);
+          ctx.lineTo(o.x + o.width + 14, o.y + 14);
+          ctx.lineTo(o.x + o.width + 4, o.y + 26);
+          ctx.moveTo(o.x, o.y + 47);
+          ctx.lineTo(o.x - 14, o.y + 39);
+          ctx.lineTo(o.x - 4, o.y + 51);
+          ctx.fill();
         }
       }
     }
@@ -656,17 +990,16 @@
       ctx.fillText("SCORE: " + Math.floor(score), 20, 35);
 
       ctx.textAlign = "center";
-      ctx.fillText("STAGE 2: SHURIKEN STRIKE", canvas.width / 2, 35);
+      ctx.fillText("STAGE 3: ART & JUICE", canvas.width / 2, 35);
 
       ctx.textAlign = "right";
       ctx.font = "bold 16px monospace";
       ctx.fillText("SPEED: " + speed.toFixed(1), canvas.width - 20, 35);
-      ctx.textAlign = "left";
 
-      // Version number, small and faint in the bottom-left corner
-      ctx.fillStyle = "rgba(245, 215, 142, 0.85)";
-      ctx.font = "bold 14px monospace";
-      ctx.fillText(GAME_VERSION, 10, canvas.height - 10);
+      // Version number, right under SPEED in the top bar
+      ctx.fillStyle = "white";
+      ctx.fillText(GAME_VERSION, canvas.width - 20, 56);
+      ctx.textAlign = "left";
     }
 
     function drawGameOver() {
@@ -683,15 +1016,29 @@
     }
 
     function draw() {
+      // Screen shake: nudge everything a few random pixels
+      ctx.save();
+      if (shakeTimer > 0) {
+        ctx.translate(Math.random() * 8 - 4, Math.random() * 8 - 4);
+      }
+
+      // Draw from FARTHEST to NEAREST, so near things cover far things
       drawSky();
+      drawFarLayer();
+      drawMidLayer();
+      drawNearLayer();
       drawRoof();
       drawObstacles();
       drawLanterns();
       drawScrolls();
+      drawParticles();
       drawNinja();
       drawKatana();
       drawShurikens();
+      drawBlossoms();
       drawPopups();
+      ctx.restore();
+
       drawHUD();
       if (gameOver) drawGameOver();
     }
@@ -704,6 +1051,7 @@
       if (time - lastFrameTime >= 1000 / 61) {
         lastFrameTime = time;
         update();
+        updateEffects();
         draw();
       }
       requestAnimationFrame(gameLoop);
