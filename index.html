@@ -36,7 +36,7 @@
       height: auto;
       touch-action: none; /* no zooming or scrolling when tapping the game */
     }
-    p { opacity: 0.7; text-align: center; margin: 8px; }
+    p { opacity: 0.7; text-align: center; margin: 8px; line-height: 1.6; }
 
     /* Touch buttons: a stack pinned to the right edge of the SCREEN
        ("fixed"), so they always show, whatever size the game is.
@@ -122,16 +122,26 @@
       <button id="shurikenBtn">✴️</button>
     </div>
   </div>
-  <p class="keyboardHelp">SPACE = Jump (press twice to double jump) &nbsp;•&nbsp; X = Shuriken &nbsp;•&nbsp; Z = Katana &nbsp;•&nbsp; M = Sound on/off</p>
-  <p class="touchHelp">Tap the game to jump (tap twice to double jump) &nbsp;•&nbsp; ✴️ = Shuriken &nbsp;•&nbsp; ⚔️ = Katana</p>
+  <!-- How to play: one instruction per line (<br> starts a new line) -->
+  <p class="keyboardHelp">
+    SPACE = Jump (press twice to double jump)<br>
+    X = Shuriken<br>
+    Z = Katana<br>
+    M = Sound on/off
+  </p>
+  <p class="touchHelp">
+    Tap the game = Jump (tap twice to double jump)<br>
+    ✴️ = Shuriken<br>
+    ⚔️ = Katana
+  </p>
 
   <script>
     // =====================================================
     //  VERSION — change this every time you push a new version!
-    //  It shows in the bottom-left corner of the game, so you
+    //  It shows in the top-right corner of the game, so you
     //  can check that your phone has the newest one.
     // =====================================================
-    const GAME_VERSION = "v3.0";
+    const GAME_VERSION = "v3.1";
 
     // =====================================================
     //  GAME_CONFIG — change these numbers and see what happens!
@@ -157,13 +167,71 @@
       midLayerSpeed: 0.25,  // pine trees & pagodas
       nearLayerSpeed: 0.5,  // rooftops just behind the ninja
       blossomCount: 30,     // how many cherry blossom petals fall
+      blockSize: 20,        // size of each square roof block, in pixels
+      roofMinWidth: 300,    // shortest rooftop (pixels)
+      roofMaxWidth: 700,    // longest rooftop (pixels)
+      roofGapMin: 60,       // smallest gap between rooftops (jump over it!)
+      roofGapMax: 160,      // biggest gap between rooftops
+      roofStepMax: 2,       // next roof can be up to this many blocks higher/lower
       soundOn: true         // press M to turn sound on/off
     };
 
     // ---------- Canvas setup ----------
     const canvas = document.getElementById("game");
     const ctx = canvas.getContext("2d");
-    const groundY = 330; // the y-coordinate of the rooftop surface
+    const groundY = 330; // the AVERAGE y-coordinate of the rooftop (hills go above and below)
+    const NO_ROOF = 10000; // "roof height" over a gap: way below the screen
+
+    // ---------- Rooftops with gaps! ----------
+    // Each rooftop is an object: where it starts (x), how wide it is,
+    // and how high its top is. They all live in the "roofs" list.
+    let roofs = [];
+    let roofCount = 0; // gives every roof its own number (for block colors)
+
+    // Rounds a number to whole blocks, so roofs line up with the blocks
+    function snapToBlocks(n) {
+      return Math.round(n / GAME_CONFIG.blockSize) * GAME_CONFIG.blockSize;
+    }
+
+    // Adds a new roof after the last one, with a random gap before it
+    function addNextRoof() {
+      const block = GAME_CONFIG.blockSize;
+      const last = roofs[roofs.length - 1];
+      const gap = snapToBlocks(randomBetween(GAME_CONFIG.roofGapMin, GAME_CONFIG.roofGapMax));
+      const width = snapToBlocks(randomBetween(GAME_CONFIG.roofMinWidth, GAME_CONFIG.roofMaxWidth));
+      // A little higher or lower than the last roof, but never off the screen
+      const step = randomBetween(-GAME_CONFIG.roofStepMax, GAME_CONFIG.roofStepMax + 1);
+      const top = Math.min(340, Math.max(260, last.top + step * block));
+      roofs.push({ x: last.x + last.width + gap, width: width, top: top, id: roofCount++ });
+    }
+
+    // Starts fresh: one long safe roof, then more roofs off to the right
+    function setupRoofs() {
+      roofs = [{ x: 0, width: 900, top: 320, id: roofCount++ }];
+      while (roofs[roofs.length - 1].x < canvas.width + 400) addNextRoof();
+    }
+
+    // Which roof is at this x on the screen? (null = it's a gap!)
+    function roofAt(screenX) {
+      for (const roof of roofs) {
+        if (screenX >= roof.x && screenX < roof.x + roof.width) return roof;
+      }
+      return null;
+    }
+
+    // How high the roof is at this x (NO_ROOF over a gap)
+    function groundAt(screenX) {
+      const roof = roofAt(screenX);
+      return roof ? roof.top : NO_ROOF;
+    }
+
+    // The highest roof under something from x to x + width.
+    // (Smaller y = higher up, so we want the SMALLEST groundAt.)
+    function roofUnder(x, width) {
+      return Math.min(groundAt(x + 2), groundAt(x + width - 2));
+    }
+
+    setupRoofs();
 
     // ---------- The ninja ----------
     // x and y are the top-left corner of the ninja's box.
@@ -173,7 +241,8 @@
       y: groundY - 40,
       width: 40,
       height: 40,
-      velocityY: 0
+      velocityY: 0,
+      onGround: true  // true when the ninja's feet are on the roof
     };
 
     // ---------- Game state ----------
@@ -184,7 +253,6 @@
     let popups = [];      // little "+50" messages that float up and fade
     let score = 0;        // distance run + bonus points
     let gameOver = false;
-    let roofOffset = 0;   // used to make the roof tiles scroll
     let nextGap = GAME_CONFIG.obstacleGap; // random space before the next obstacle
     let speed = GAME_CONFIG.gameSpeed;     // current speed (goes up over time!)
     let jumpsRemaining = GAME_CONFIG.maxJumps; // STATE FLAG: jumps left before landing
@@ -295,8 +363,9 @@
       } else if (jumpsRemaining > 0) {
         ninja.velocityY = -GAME_CONFIG.jumpPower; // negative = up!
         jumpsRemaining--; // use up one jump
+        ninja.onGround = false;
         sounds.jump();
-        addParticles(ninja.x + 20, groundY, 8, "#8e8ea8", 4); // dust puff
+        addParticles(ninja.x + 20, ninja.y + ninja.height, 8, "#8e8ea8", 4); // dust puff
       }
     }
 
@@ -385,8 +454,10 @@
       popups = [];
       score = 0;
       speed = GAME_CONFIG.gameSpeed;
-      ninja.y = groundY - ninja.height;
+      setupRoofs();
+      ninja.y = roofUnder(ninja.x + 6, ninja.width - 12) - ninja.height;
       ninja.velocityY = 0;
+      ninja.onGround = true;
       jumpsRemaining = GAME_CONFIG.maxJumps;
       slashTimer = 0;
       throwCooldown = 0;
@@ -422,10 +493,17 @@
     function addObstacle() {
       const isTNT = Math.random() < 0.5;
       const height = isTNT ? 40 : 70; // bamboo is taller than TNT
+      const width = isTNT ? 40 : 20;
+      // Only put it on a roof, and not right at the start or end of one:
+      // you need room to land after a gap, and room to jump before one.
+      const roof = roofAt(canvas.width);
+      const roomAfterStart = roof ? canvas.width - roof.x : 0;
+      const roomBeforeEnd = roof ? roof.x + roof.width - (canvas.width + width) : 0;
+      if (!roof || roomAfterStart < 100 || roomBeforeEnd < 80) return; // try again next frame
       obstacles.push({
         x: canvas.width,
-        y: groundY - height,
-        width: isTNT ? 40 : 20,
+        y: roof.top - height, // sits on top of the roof
+        width: width,
         height: height,
         type: isTNT ? "tnt" : "bamboo",
         sliced: false
@@ -447,19 +525,38 @@
     function update() {
       if (gameOver) return;
 
+      // Scroll the roofs FIRST, so everything below lines up with them
+      for (const roof of roofs) roof.x -= speed;
+      roofs = roofs.filter(roof => roof.x + roof.width > 0);   // gone off the left
+      while (roofs[roofs.length - 1].x < canvas.width + 400) addNextRoof();
+
       // Gravity pulls the ninja down a little more every frame
+      const feetBefore = ninja.y + ninja.height;
       ninja.velocityY += GAME_CONFIG.gravity;
       ninja.y += ninja.velocityY;
 
-      // Land on the roof
-      if (ninja.y + ninja.height >= groundY) {
+      const roofUnderNinja = roofUnder(ninja.x + 6, ninja.width - 12); // where the feet are
+      const feet = ninja.y + ninja.height;
+      const cameFromAbove = feetBefore <= roofUnderNinja + 1;
+
+      if (feet >= roofUnderNinja && !cameFromAbove) {
+        // Feet are below the top of a roof we didn't land on:
+        // the ninja ran SMACK into the side of a taller building!
+        crash();
+      } else if (ninja.y > canvas.height) {
+        // Fell all the way down a gap
+        crash();
+      } else if (feet >= roofUnderNinja) {
         // Just landed from a jump? Puff of dust!
-        if (jumpsRemaining < GAME_CONFIG.maxJumps) {
-          addParticles(ninja.x + 20, groundY, 6, "#8e8ea8", 3);
+        if (!ninja.onGround) {
+          addParticles(ninja.x + 20, roofUnderNinja, 6, "#8e8ea8", 3);
         }
-        ninja.y = groundY - ninja.height;
+        ninja.y = roofUnderNinja - ninja.height;
         ninja.velocityY = 0;
+        ninja.onGround = true;
         jumpsRemaining = GAME_CONFIG.maxJumps; // landing refills your jumps
+      } else {
+        ninja.onGround = false;
       }
 
       // The game slowly gets faster, up to maxSpeed
@@ -477,15 +574,16 @@
       lanternTimer--;
       scrollTimer--;
 
-      // Time for a new lantern? Float it at a random height.
+      // Time for a new lantern? Float it at a random height ABOVE the hill.
+      const roofAtEdge = Math.min(groundAt(canvas.width), groundY); // over a gap? use normal height
       if (lanternTimer <= 0) {
-        lanterns.push({ x: canvas.width, y: randomBetween(180, 276), width: 24, height: 32 });
+        lanterns.push({ x: canvas.width, y: roofAtEdge - 32 - randomBetween(22, 118), width: 24, height: 32 });
         lanternTimer = randomBetween(90, 240);
       }
 
       // Time for a new golden scroll?
       if (scrollTimer <= 0) {
-        scrolls.push({ x: canvas.width, y: randomBetween(150, 270), width: 26, height: 18 });
+        scrolls.push({ x: canvas.width, y: roofAtEdge - randomBetween(60, 180), width: 26, height: 18 });
         scrollTimer = randomBetween(150, 350);
       }
 
@@ -545,9 +643,9 @@
         if (slashTimer > 0 && obstacle.type === "bamboo" && !obstacle.sliced &&
             isTouching(katanaHitbox(), obstacle)) {
           obstacle.sliced = true;
+          obstacle.y += obstacle.height - 10; // shrink down to the roof
           obstacle.height = 10;
-          obstacle.y = groundY - 10;
-          addParticles(obstacle.x + 10, groundY - 40, 14, "#66bb6a", 6); // bamboo bits
+          addParticles(obstacle.x + 10, obstacle.y - 30, 14, "#66bb6a", 6); // bamboo bits
         }
 
         if (!obstacle.sliced && isTouching(ninja, obstacle)) {
@@ -558,8 +656,7 @@
       // Remove obstacles that went off the left side of the screen
       obstacles = obstacles.filter(o => o.x + o.width > 0);
 
-      // Scroll the roof tiles and count distance
-      roofOffset = (roofOffset + speed) % 160;
+      // Count distance for the score
       score += speed / 10;
 
       // PARALLAX: each layer moves at a different fraction of the speed
@@ -723,37 +820,130 @@
       });
     }
 
-    // The roof the ninja runs on (moves at full speed)
+    // ---------- The BLOCKY roof the ninja runs on ----------
+    // A "random-looking" number from 0 to 1 that is always the SAME
+    // for the same block, so block colors don't flicker every frame.
+    function blockNoise(column, row) {
+      const n = Math.sin(column * 12.9898 + row * 78.233) * 43758.5453;
+      return n - Math.floor(n);
+    }
+
+    // A Japanese roof has 3 parts, top to bottom:
+    //  1. the RIDGE (dark tiles with a white plaster stripe)
+    //  2. rows of curved clay tiles called "kawara" (they look like ribs)
+    //  3. the EAVE (round tile ends over a wooden beam)
     function drawRoof() {
-      ctx.fillStyle = "#3b3b4f";                     // roof body
-      ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
-      ctx.fillStyle = "#2a2a3a";                     // rows of tiles
-      for (let y = groundY + 18; y < canvas.height; y += 16) {
-        ctx.fillRect(0, y, canvas.width, 3);
+      const block = GAME_CONFIG.blockSize;
+
+      for (const roof of roofs) {
+        if (roof.x > canvas.width) continue; // not on screen yet
+
+        // Go across this roof one column of blocks at a time
+        const columns = roof.width / block;
+        for (let i = 0; i < columns; i++) {
+          const x = roof.x + i * block;
+          if (x + block < 0 || x > canvas.width) continue; // off screen
+
+          // Stack blocks from the top of the roof down to the bottom
+          for (let y = roof.top, row = 0; y < canvas.height; y += block, row++) {
+            const shade = blockNoise(roof.id * 97 + i, row);
+            const isEave = y >= canvas.height - block;
+
+            if (row === 0) {
+              drawRidgeBlock(x, y, block);
+            } else if (isEave) {
+              drawEaveBlock(x, y, block, i % 8 === 3); // every 8th: a lantern
+            } else {
+              drawKawaraBlock(x, y, block, shade);
+            }
+          }
+        }
+
+        // Dark edges where the building ends, so you can see the drop
+        ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+        ctx.fillRect(roof.x, roof.top, 3, canvas.height - roof.top);
+        ctx.fillRect(roof.x + roof.width - 3, roof.top, 3, canvas.height - roof.top);
+
+        // Upturned corners at both ends, a classic Japanese look
+        drawCorner(roof.x, roof.top, -1);
+        drawCorner(roof.x + roof.width - 6, roof.top, 1);
       }
-      for (let x = -roofOffset; x < canvas.width; x += 40) {
-        ctx.fillRect(x, groundY, 4, canvas.height - groundY);
-      }
-      ctx.fillStyle = "#a8322d";                     // red ridge on top
-      ctx.fillRect(0, groundY, canvas.width, 6);
-      ctx.fillStyle = "#d9534f";
-      ctx.fillRect(0, groundY, canvas.width, 2);
-      // Hanging lanterns along the bottom edge
-      for (let x = -roofOffset + 60; x < canvas.width; x += 160) {
-        ctx.fillStyle = "rgba(255, 90, 60, 0.25)";
-        ctx.fillRect(x - 6, 368, 26, 30);
-        ctx.fillStyle = "#e53935";
-        ctx.fillRect(x, 374, 14, 18);
+    }
+
+    // 1. RIDGE: dark stacked tiles with a white plaster stripe
+    function drawRidgeBlock(x, y, size) {
+      ctx.fillStyle = "#2a2d3d";
+      ctx.fillRect(x, y, size, size);
+      ctx.fillStyle = "#3d4155";                    // shiny top edge
+      ctx.fillRect(x, y, size, 2);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.08)";  // thin tile layers
+      ctx.fillRect(x, y + 5, size, 1);
+      ctx.fillStyle = "#d8d4c8";                    // white plaster stripe
+      ctx.fillRect(x, y + 9, size, 3);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.3)";         // shadow under the ridge
+      ctx.fillRect(x, y + size - 3, size, 3);
+    }
+
+    // 2. KAWARA: grey-blue clay tiles. Each block shows one raised,
+    //    rounded tile, so side by side they make the ribbed pattern.
+    function drawKawaraBlock(x, y, size, shade) {
+      ctx.fillStyle = shade < 0.5 ? "#3a3f55" : "#373c51"; // dark gap between tiles
+      ctx.fillRect(x, y, size, size);
+      ctx.fillStyle = "#565d7a";                    // the raised round tile
+      ctx.fillRect(x + 5, y, 10, size - 3);
+      ctx.fillStyle = "#6f7797";                    // shine on its rounded side
+      ctx.fillRect(x + 6, y, 3, size - 4);
+      ctx.fillStyle = "#565d7a";                    // rounded bottom end
+      ctx.beginPath();
+      ctx.arc(x + 10, y + size - 4, 5, 0, Math.PI);
+      ctx.fill();
+      ctx.fillStyle = "rgba(0, 0, 0, 0.3)";         // where the next row overlaps
+      ctx.fillRect(x, y + size - 2, size, 2);
+    }
+
+    // 3. EAVE: round tile ends sitting on a red-brown wooden beam
+    function drawEaveBlock(x, y, size, hasLantern) {
+      ctx.fillStyle = "#373c51";
+      ctx.fillRect(x, y, size, size);
+      ctx.fillStyle = "#6b3420";                    // wooden beam
+      ctx.fillRect(x, y + size - 7, size, 7);
+      ctx.fillStyle = "#8a4a2e";
+      ctx.fillRect(x, y + size - 7, size, 2);
+      if (hasLantern) {
+        ctx.fillStyle = "rgba(255, 90, 60, 0.35)";  // glow
+        ctx.fillRect(x + 1, y, size - 2, size - 4);
+        ctx.fillStyle = "#e53935";                  // red lantern
+        ctx.fillRect(x + 5, y + 2, size - 10, size - 8);
         ctx.fillStyle = "#212121";
-        ctx.fillRect(x + 2, 372, 10, 3);
+        ctx.fillRect(x + 6, y + 1, size - 12, 2);
+      } else {
+        ctx.fillStyle = "#7a82a3";                  // round tile end (rim)
+        ctx.beginPath();
+        ctx.arc(x + size / 2, y + 7, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#565d7a";                  // inside of the tile end
+        ctx.beginPath();
+        ctx.arc(x + size / 2, y + 7, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#d4af37";                  // tiny gold crest
+        ctx.fillRect(x + size / 2 - 1, y + 6, 2, 2);
       }
+    }
+
+    // Upturned roof corner. direction = 1 curls right, -1 curls left.
+    function drawCorner(x, y, direction) {
+      ctx.fillStyle = "#2a2d3d";
+      ctx.fillRect(x, y - 6, 6, 6);                       // rises up
+      ctx.fillRect(x + (direction > 0 ? 3 : -1), y - 10, 4, 4); // curls outward
+      ctx.fillStyle = "#d8d4c8";                          // white tip
+      ctx.fillRect(x + (direction > 0 ? 4 : 0), y - 10, 2, 2);
     }
 
     // ANIMATED ninja: legs and arms swing using Math.sin(runFrame),
     // which smoothly goes back and forth between -1 and 1.
     function drawNinja() {
       const n = ninja;
-      const inAir = n.y + n.height < groundY - 1;
+      const inAir = !n.onGround;
       const swing = inAir ? 0 : Math.sin(runFrame) * 6;
 
       // Legs
