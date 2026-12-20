@@ -141,7 +141,7 @@
     //  It shows in the top-right corner of the game, so you
     //  can check that your phone has the newest one.
     // =====================================================
-    const GAME_VERSION = "v3.1";
+    const GAME_VERSION = "v3.2";
 
     // =====================================================
     //  GAME_CONFIG — change these numbers and see what happens!
@@ -150,17 +150,20 @@
       gravity: 0.6,       // how hard the ninja gets pulled down each frame
       jumpPower: 12,      // how fast the ninja shoots up when jumping
       maxJumps: 2,        // 2 = double jump! (jumps allowed before landing)
-      gameSpeed: 6,       // starting speed of the obstacles
-      speedIncrease: 0.002, // how much faster the game gets every frame
-      maxSpeed: 14,       // the game never goes faster than this
-      obstacleGap: 300,   // smallest distance (in pixels) between obstacles
-      randomGap: 400,     // up to this much EXTRA random space between obstacles
+      gameSpeed: 7,       // starting speed of the obstacles (was 6)
+      speedIncrease: 0.003, // how much faster the game gets every frame (was 0.002)
+      maxSpeed: 16,       // the game never goes faster than this (was 14)
+      obstacleGap: 220,   // smallest distance (in pixels) between obstacles (was 300)
+      randomGap: 300,     // up to this much EXTRA random space between obstacles (was 400)
       katanaReach: 70,    // how far in front of the ninja the katana can slice
       slashFrames: 12,    // how many frames one katana swing lasts
       shurikenSpeed: 12,  // how fast a thrown shuriken flies
-      shurikenCooldown: 20, // frames to wait before you can throw again
+      shurikenCooldown: 25, // frames to wait before you can throw again (was 20)
+      lanternTimeMin: 60,   // fewest frames between lanterns (was 90)
+      lanternTimeMax: 160,  // most frames between lanterns (was 240)
       lanternPoints: 50,  // bonus for popping a lantern with a shuriken
       scrollPoints: 100,  // bonus for grabbing a golden scroll
+      bambooKnockback: 40,  // how far bamboo knocks the ninja backward (pixels)
 
       // --- Stage 3: looks & sounds ---
       farLayerSpeed: 0.05,  // Mt. Fuji moves this fraction of the game speed
@@ -168,10 +171,10 @@
       nearLayerSpeed: 0.5,  // rooftops just behind the ninja
       blossomCount: 30,     // how many cherry blossom petals fall
       blockSize: 20,        // size of each square roof block, in pixels
-      roofMinWidth: 300,    // shortest rooftop (pixels)
-      roofMaxWidth: 700,    // longest rooftop (pixels)
-      roofGapMin: 60,       // smallest gap between rooftops (jump over it!)
-      roofGapMax: 160,      // biggest gap between rooftops
+      roofMinWidth: 240,    // shortest rooftop (pixels) (was 300)
+      roofMaxWidth: 520,    // longest rooftop (pixels) (was 700)
+      roofGapMin: 80,       // smallest gap between rooftops (jump over it!) (was 60)
+      roofGapMax: 200,      // biggest gap between rooftops (was 160)
       roofStepMax: 2,       // next roof can be up to this many blocks higher/lower
       soundOn: true         // press M to turn sound on/off
     };
@@ -197,8 +200,11 @@
     function addNextRoof() {
       const block = GAME_CONFIG.blockSize;
       const last = roofs[roofs.length - 1];
-      const gap = snapToBlocks(randomBetween(GAME_CONFIG.roofGapMin, GAME_CONFIG.roofGapMax));
-      const width = snapToBlocks(randomBetween(GAME_CONFIG.roofMinWidth, GAME_CONFIG.roofMaxWidth));
+      // The faster you go, the farther one jump carries you. So roofs and
+      // gaps STRETCH with speed, and there's always somewhere to land.
+      const stretch = speed / GAME_CONFIG.gameSpeed;
+      const gap = snapToBlocks(randomBetween(GAME_CONFIG.roofGapMin, GAME_CONFIG.roofGapMax) * stretch);
+      const width = snapToBlocks(randomBetween(GAME_CONFIG.roofMinWidth, GAME_CONFIG.roofMaxWidth) * stretch);
       // A little higher or lower than the last roof, but never off the screen
       const step = randomBetween(-GAME_CONFIG.roofStepMax, GAME_CONFIG.roofStepMax + 1);
       const top = Math.min(340, Math.max(260, last.top + step * block));
@@ -231,13 +237,12 @@
       return Math.min(groundAt(x + 2), groundAt(x + width - 2));
     }
 
-    setupRoofs();
-
     // ---------- The ninja ----------
     // x and y are the top-left corner of the ninja's box.
     // velocityY is how fast the ninja is moving up or down.
+    const NINJA_HOME_X = 100; // where the ninja normally runs (x on the screen)
     const ninja = {
-      x: 100,
+      x: NINJA_HOME_X,
       y: groundY - 40,
       width: 40,
       height: 40,
@@ -256,6 +261,7 @@
     let nextGap = GAME_CONFIG.obstacleGap; // random space before the next obstacle
     let speed = GAME_CONFIG.gameSpeed;     // current speed (goes up over time!)
     let jumpsRemaining = GAME_CONFIG.maxJumps; // STATE FLAG: jumps left before landing
+    setupRoofs(); // build the first rooftops (needs "speed", so it goes here)
 
     // Timers count DOWN by 1 every frame. At 0, something can happen.
     let slashTimer = 0;     // katana is swinging while this is above 0
@@ -326,7 +332,8 @@
       pop:    () => beep(500, 1500, 0.1, "square", 0.08),
       scroll: () => { beep(660, 660, 0.08, "square", 0.07);
                       setTimeout(() => beep(990, 990, 0.12, "square", 0.07), 80); },
-      crash:  () => beep(220, 40, 0.5, "sawtooth", 0.15)
+      crash:  () => beep(220, 40, 0.5, "sawtooth", 0.15),
+      bonk:   () => beep(180, 90, 0.15, "square", 0.12)
     };
 
     // ---------- Particles ----------
@@ -456,6 +463,7 @@
       speed = GAME_CONFIG.gameSpeed;
       setupRoofs();
       ninja.y = roofUnder(ninja.x + 6, ninja.width - 12) - ninja.height;
+      ninja.x = NINJA_HOME_X;
       ninja.velocityY = 0;
       ninja.onGround = true;
       jumpsRemaining = GAME_CONFIG.maxJumps;
@@ -559,6 +567,9 @@
         ninja.onGround = false;
       }
 
+      // After a bamboo knockback, slowly run back to the normal spot
+      if (ninja.x < NINJA_HOME_X) ninja.x = Math.min(NINJA_HOME_X, ninja.x + 0.5);
+
       // The game slowly gets faster, up to maxSpeed
       speed = Math.min(GAME_CONFIG.maxSpeed, speed + GAME_CONFIG.speedIncrease);
 
@@ -578,7 +589,7 @@
       const roofAtEdge = Math.min(groundAt(canvas.width), groundY); // over a gap? use normal height
       if (lanternTimer <= 0) {
         lanterns.push({ x: canvas.width, y: roofAtEdge - 32 - randomBetween(22, 118), width: 24, height: 32 });
-        lanternTimer = randomBetween(90, 240);
+        lanternTimer = randomBetween(GAME_CONFIG.lanternTimeMin, GAME_CONFIG.lanternTimeMax);
       }
 
       // Time for a new golden scroll?
@@ -649,7 +660,21 @@
         }
 
         if (!obstacle.sliced && isTouching(ninja, obstacle)) {
-          crash();
+          if (obstacle.type === "bamboo") {
+            // BONK! Bamboo doesn't end the game. It snaps, and knocks the
+            // ninja backward with a little hop. Careful near the gaps!
+            obstacle.sliced = true;
+            obstacle.y += obstacle.height - 10;
+            obstacle.height = 10;
+            ninja.x = Math.max(10, ninja.x - GAME_CONFIG.bambooKnockback);
+            ninja.velocityY = -5;
+            ninja.onGround = false;
+            shakeTimer = 6;
+            sounds.bonk();
+            addParticles(obstacle.x + 10, obstacle.y - 30, 14, "#66bb6a", 6);
+          } else {
+            crash(); // TNT still ends the game!
+          }
         }
       }
 
