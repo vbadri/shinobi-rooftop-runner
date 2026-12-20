@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <!-- Let "Add to Home Screen" open the game like an app, with no browser bars -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Shinobi Run">
+  <meta name="theme-color" content="#0b0b1e">
   <title>Shinobi Rooftop Runner</title>
   <style>
     body {
@@ -63,6 +69,37 @@
     .rotateHint { display: none; font-weight: bold; opacity: 1; }
     @media (hover: none) and (pointer: coarse) and (orientation: portrait) {
       .rotateHint { display: block; }
+    }
+
+    /* Phone held SIDEWAYS: the game takes the whole screen, no extra text */
+    @media (hover: none) and (pointer: coarse) and (orientation: landscape) {
+      body { height: 100dvh; min-height: 0; overflow: hidden; }
+      .touchHelp { display: none; }
+      canvas {
+        border: none;
+        max-width: 100vw;
+        max-height: 100dvh; /* dvh = the screen space left after browser bars */
+      }
+    }
+
+    /* Full-screen mode: game centered on a dark background */
+    #gameBox:fullscreen {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100vw;
+      height: 100vh;
+      background: #0b0b1e;
+    }
+    #gameBox:fullscreen canvas {
+      border: none;
+      max-width: 100vw;
+      max-height: 100vh;
+    }
+    /* Keep buttons away from rounded corners and camera notches */
+    #touchButtons {
+      right: max(12px, env(safe-area-inset-right));
+      bottom: max(12px, env(safe-area-inset-bottom));
     }
   </style>
 </head>
@@ -191,8 +228,20 @@
     // preventDefault() stops the phone from zooming or scrolling instead.
     canvas.addEventListener("touchstart", function (event) {
       event.preventDefault();
+      goFullScreen();
       jump();
     });
+
+    // On the first tap, ask the phone to hide its browser bars (full screen)
+    // and stay sideways. Some phones (like iPhones) don't allow this, so we
+    // just try, and ignore it if it doesn't work.
+    function goFullScreen() {
+      const box = document.getElementById("gameBox");
+      if (document.fullscreenElement || !box.requestFullscreen) return;
+      box.requestFullscreen()
+        .then(() => screen.orientation && screen.orientation.lock("landscape"))
+        .catch(() => {});
+    }
     document.getElementById("shurikenBtn").addEventListener("touchstart", function (event) {
       event.preventDefault();
       throwShuriken();
