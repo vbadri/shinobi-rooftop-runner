@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Shinobi Rooftop Runner</title>
   <style>
     body {
@@ -16,16 +16,68 @@
       font-family: monospace;
       color: #f5d78e;
     }
-    canvas {
-      border: 4px solid #2a2a55;
-      max-width: 100%;
+    #gameBox {
+      position: relative; /* lets the buttons sit on top of the game */
     }
-    p { opacity: 0.7; }
+    canvas {
+      display: block;
+      border: 4px solid #2a2a55;
+      box-sizing: border-box;
+      /* Shrink to fit small screens but keep the same shape */
+      max-width: 100vw;
+      max-height: 90vh;
+      width: auto;
+      height: auto;
+      touch-action: none; /* no zooming or scrolling when tapping the game */
+    }
+    p { opacity: 0.7; text-align: center; margin: 8px; }
+
+    /* Touch buttons sit in the bottom-right corner of the game */
+    #touchButtons {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      display: none; /* hidden on computers */
+      gap: 12px;
+    }
+    #touchButtons button {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      border: 3px solid #f5d78e;
+      background: rgba(20, 20, 58, 0.6);
+      font-size: 28px;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .touchHelp { display: none; }
+
+    /* Only on touch screens (phones & tablets): show buttons and touch help */
+    @media (hover: none) and (pointer: coarse) {
+      #touchButtons { display: flex; }
+      .touchHelp { display: block; }
+      .keyboardHelp { display: none; }
+    }
+    /* Phone held upright? Suggest turning it sideways for a bigger game */
+    .rotateHint { display: none; font-weight: bold; opacity: 1; }
+    @media (hover: none) and (pointer: coarse) and (orientation: portrait) {
+      .rotateHint { display: block; }
+    }
   </style>
 </head>
 <body>
-  <canvas id="game" width="800" height="400"></canvas>
-  <p>SPACE = Jump &nbsp;•&nbsp; Z = Katana (cuts bamboo, not TNT!)</p>
+  <p class="rotateHint">📱↻ Turn your phone sideways for a bigger game!</p>
+  <div id="gameBox">
+    <canvas id="game" width="800" height="400"></canvas>
+    <!-- Touch buttons: only shown on phones and tablets -->
+    <div id="touchButtons">
+      <button id="katanaBtn">⚔️</button>
+      <button id="shurikenBtn">✴️</button>
+    </div>
+  </div>
+  <p class="keyboardHelp">SPACE = Jump (press twice to double jump) &nbsp;•&nbsp; X = Shuriken &nbsp;•&nbsp; Z = Katana</p>
+  <p class="touchHelp">Tap the game to jump (tap twice to double jump) &nbsp;•&nbsp; ✴️ = Shuriken &nbsp;•&nbsp; ⚔️ = Katana</p>
 
   <script>
     // =====================================================
@@ -34,11 +86,18 @@
     const GAME_CONFIG = {
       gravity: 0.6,       // how hard the ninja gets pulled down each frame
       jumpPower: 12,      // how fast the ninja shoots up when jumping
-      gameSpeed: 6,       // how fast the obstacles slide toward the ninja
+      maxJumps: 2,        // 2 = double jump! (jumps allowed before landing)
+      gameSpeed: 6,       // starting speed of the obstacles
+      speedIncrease: 0.002, // how much faster the game gets every frame
+      maxSpeed: 14,       // the game never goes faster than this
       obstacleGap: 300,   // smallest distance (in pixels) between obstacles
       randomGap: 400,     // up to this much EXTRA random space between obstacles
-      katanaReach: 70,   // how far in front of the ninja the katana can slice
-      slashFrames: 12     // how many frames one katana swing lasts
+      katanaReach: 70,    // how far in front of the ninja the katana can slice
+      slashFrames: 12,    // how many frames one katana swing lasts
+      shurikenSpeed: 12,  // how fast a thrown shuriken flies
+      shurikenCooldown: 20, // frames to wait before you can throw again
+      lanternPoints: 50,  // bonus for popping a lantern with a shuriken
+      scrollPoints: 100   // bonus for grabbing a golden scroll
     };
 
     // ---------- Canvas setup ----------
@@ -54,17 +113,27 @@
       y: groundY - 40,
       width: 40,
       height: 40,
-      velocityY: 0,
-      onGround: true
+      velocityY: 0
     };
 
     // ---------- Game state ----------
     let obstacles = [];   // list of TNT and bamboo obstacles on screen
-    let score = 0;        // distance the ninja has run
+    let shurikens = [];   // list of shurikens flying through the air
+    let lanterns = [];    // list of floating red lanterns
+    let scrolls = [];     // list of golden scrolls to collect
+    let popups = [];      // little "+50" messages that float up and fade
+    let score = 0;        // distance run + bonus points
     let gameOver = false;
     let roofOffset = 0;   // used to make the roof tiles scroll
     let nextGap = GAME_CONFIG.obstacleGap; // random space before the next obstacle
-    let slashTimer = 0;   // counts down while the katana is swinging (0 = not swinging)
+    let speed = GAME_CONFIG.gameSpeed;     // current speed (goes up over time!)
+    let jumpsRemaining = GAME_CONFIG.maxJumps; // STATE FLAG: jumps left before landing
+
+    // Timers count DOWN by 1 every frame. At 0, something can happen.
+    let slashTimer = 0;     // katana is swinging while this is above 0
+    let throwCooldown = 0;  // can't throw a shuriken until this hits 0
+    let lanternTimer = 120; // frames until the next lantern appears
+    let scrollTimer = 200;  // frames until the next scroll appears
 
     // Make 60 random stars once, so they don't flicker
     const stars = [];
@@ -73,31 +142,93 @@
     }
 
     // ---------- Keyboard ----------
-    document.addEventListener("keydown", function (event) {
-      if (event.code === "Space") {
-        event.preventDefault(); // stop the page from scrolling
-        if (gameOver) {
-          restartGame();
-        } else if (ninja.onGround) {
-          ninja.velocityY = -GAME_CONFIG.jumpPower; // negative = up!
-          ninja.onGround = false;
-        }
+    // ---------- Ninja actions ----------
+    // Keyboard AND touch both call these, so they work the same way.
+    function jump() {
+      if (gameOver) {
+        restartGame();
+      } else if (jumpsRemaining > 0) {
+        ninja.velocityY = -GAME_CONFIG.jumpPower; // negative = up!
+        jumpsRemaining--; // use up one jump
       }
-      // Z = swing the katana (only if not already swinging)
-      if (event.code === "KeyZ" && !gameOver && slashTimer === 0) {
+    }
+
+    function swingKatana() {
+      // only if not already swinging
+      if (!gameOver && slashTimer === 0) {
         slashTimer = GAME_CONFIG.slashFrames;
       }
+    }
+
+    function throwShuriken() {
+      // only when the cooldown is finished
+      if (!gameOver && throwCooldown === 0) {
+        shurikens.push({
+          x: ninja.x + ninja.width,
+          y: ninja.y,          // thrown from head height
+          width: 14,
+          height: 14,
+          spin: 0
+        });
+        throwCooldown = GAME_CONFIG.shurikenCooldown;
+      }
+    }
+
+    // ---------- Keyboard ----------
+    document.addEventListener("keydown", function (event) {
+      if (event.repeat) return; // holding a key down only counts once
+
+      if (event.code === "Space") {
+        event.preventDefault(); // stop the page from scrolling
+        jump();
+      }
+      if (event.code === "KeyZ") swingKatana();
+      if (event.code === "KeyX") throwShuriken();
+    });
+
+    // ---------- Touch (phones & tablets) ----------
+    // Tap anywhere on the game to jump. Buttons throw and slash.
+    // preventDefault() stops the phone from zooming or scrolling instead.
+    canvas.addEventListener("touchstart", function (event) {
+      event.preventDefault();
+      jump();
+    });
+    document.getElementById("shurikenBtn").addEventListener("touchstart", function (event) {
+      event.preventDefault();
+      throwShuriken();
+    });
+    document.getElementById("katanaBtn").addEventListener("touchstart", function (event) {
+      event.preventDefault();
+      swingKatana();
     });
 
     function restartGame() {
       obstacles = [];
+      shurikens = [];
+      lanterns = [];
+      scrolls = [];
+      popups = [];
       score = 0;
+      speed = GAME_CONFIG.gameSpeed;
       ninja.y = groundY - ninja.height;
       ninja.velocityY = 0;
-      ninja.onGround = true;
+      jumpsRemaining = GAME_CONFIG.maxJumps;
       slashTimer = 0;
+      throwCooldown = 0;
+      lanternTimer = 120;
+      scrollTimer = 200;
       nextGap = GAME_CONFIG.obstacleGap;
       gameOver = false;
+    }
+
+    // Shows a little floating message like "+50"
+    function addPopup(x, y, text) {
+      popups.push({ x: x, y: y, text: text, life: 40 });
+    }
+
+    // A random whole number between min and max
+    function randomBetween(min, max) {
+      return Math.floor(min + Math.random() * (max - min));
     }
 
     // The katana's invisible hitbox: a box right in front of the ninja
@@ -147,8 +278,11 @@
       if (ninja.y + ninja.height >= groundY) {
         ninja.y = groundY - ninja.height;
         ninja.velocityY = 0;
-        ninja.onGround = true;
+        jumpsRemaining = GAME_CONFIG.maxJumps; // landing refills your jumps
       }
+
+      // The game slowly gets faster, up to maxSpeed
+      speed = Math.min(GAME_CONFIG.maxSpeed, speed + GAME_CONFIG.speedIncrease);
 
       // Add a new obstacle when the last one is far enough away
       const last = obstacles[obstacles.length - 1];
@@ -156,12 +290,71 @@
         addObstacle();
       }
 
-      // Count down the katana swing
+      // Count down all the timers
       if (slashTimer > 0) slashTimer--;
+      if (throwCooldown > 0) throwCooldown--;
+      lanternTimer--;
+      scrollTimer--;
+
+      // Time for a new lantern? Float it at a random height.
+      if (lanternTimer <= 0) {
+        lanterns.push({ x: canvas.width, y: randomBetween(180, 276), width: 24, height: 32 });
+        lanternTimer = randomBetween(90, 240);
+      }
+
+      // Time for a new golden scroll?
+      if (scrollTimer <= 0) {
+        scrolls.push({ x: canvas.width, y: randomBetween(150, 270), width: 26, height: 18 });
+        scrollTimer = randomBetween(150, 350);
+      }
+
+      // Move shurikens to the right and spin them
+      for (const s of shurikens) {
+        s.x += GAME_CONFIG.shurikenSpeed;
+        s.spin += 0.4;
+      }
+
+      // Move lanterns left. Shuriken hit = pop! Ninja hit = game over.
+      for (const lantern of lanterns) {
+        lantern.x -= speed;
+        for (const s of shurikens) {
+          if (!s.used && !lantern.popped && isTouching(s, lantern)) {
+            s.used = true;
+            lantern.popped = true;
+            score += GAME_CONFIG.lanternPoints;
+            addPopup(lantern.x, lantern.y, "+" + GAME_CONFIG.lanternPoints);
+          }
+        }
+        if (!lantern.popped && isTouching(ninja, lantern)) {
+          gameOver = true;
+        }
+      }
+
+      // Move scrolls left. Touch one to collect it.
+      for (const scroll of scrolls) {
+        scroll.x -= speed;
+        if (!scroll.collected && isTouching(ninja, scroll)) {
+          scroll.collected = true;
+          score += GAME_CONFIG.scrollPoints;
+          addPopup(scroll.x, scroll.y, "+" + GAME_CONFIG.scrollPoints);
+        }
+      }
+
+      // Popups float up and fade away
+      for (const p of popups) {
+        p.y -= 1;
+        p.life--;
+      }
+
+      // Clean up: remove things that are used up or off-screen
+      shurikens = shurikens.filter(s => !s.used && s.x < canvas.width);
+      lanterns = lanterns.filter(l => !l.popped && l.x + l.width > 0);
+      scrolls = scrolls.filter(s => !s.collected && s.x + s.width > 0);
+      popups = popups.filter(p => p.life > 0);
 
       // Slide obstacles left, slice bamboo, and check for crashes
       for (const obstacle of obstacles) {
-        obstacle.x -= GAME_CONFIG.gameSpeed;
+        obstacle.x -= speed;
 
         // Katana cuts bamboo down to a tiny, harmless stump (TNT can't be cut!)
         if (slashTimer > 0 && obstacle.type === "bamboo" && !obstacle.sliced &&
@@ -180,8 +373,8 @@
       obstacles = obstacles.filter(o => o.x + o.width > 0);
 
       // Scroll the roof tiles and count distance
-      roofOffset = (roofOffset + GAME_CONFIG.gameSpeed) % 40;
-      score += GAME_CONFIG.gameSpeed / 10;
+      roofOffset = (roofOffset + speed) % 40;
+      score += speed / 10;
     }
 
     // ---------- DRAW: paint everything ----------
@@ -318,10 +511,84 @@
       }
     }
 
-    function drawScore() {
+    function drawShurikens() {
+      for (const s of shurikens) {
+        const cx = s.x + s.width / 2;
+        const cy = s.y + s.height / 2;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(s.spin);
+        // 4 pointy blades
+        ctx.fillStyle = "#cfd8dc";
+        for (let i = 0; i < 4; i++) {
+          ctx.beginPath();
+          ctx.moveTo(-3, -3);
+          ctx.lineTo(0, -9);
+          ctx.lineTo(3, -3);
+          ctx.fill();
+          ctx.rotate(Math.PI / 2);
+        }
+        ctx.fillStyle = "#37474f"; // hole in the middle
+        ctx.fillRect(-2, -2, 4, 4);
+        ctx.restore();
+      }
+    }
+
+    function drawLanterns() {
+      for (const l of lanterns) {
+        // Warm glow behind the lantern
+        ctx.fillStyle = "rgba(255, 120, 60, 0.25)";
+        ctx.beginPath();
+        ctx.arc(l.x + l.width / 2, l.y + l.height / 2, 26, 0, Math.PI * 2);
+        ctx.fill();
+        // String it hangs from
+        ctx.fillStyle = "#555";
+        ctx.fillRect(l.x + l.width / 2 - 1, l.y - 12, 2, 12);
+        // Red paper body with black caps
+        ctx.fillStyle = "#e53935";
+        ctx.fillRect(l.x, l.y + 4, l.width, l.height - 8);
+        ctx.fillStyle = "#212121";
+        ctx.fillRect(l.x + 3, l.y, l.width - 6, 4);
+        ctx.fillRect(l.x + 3, l.y + l.height - 4, l.width - 6, 4);
+        // Darker stripes
+        ctx.fillStyle = "#b71c1c";
+        ctx.fillRect(l.x, l.y + 12, l.width, 2);
+        ctx.fillRect(l.x, l.y + 20, l.width, 2);
+      }
+    }
+
+    function drawScrolls() {
+      for (const s of scrolls) {
+        ctx.fillStyle = "#ffd54f";             // golden paper
+        ctx.fillRect(s.x + 4, s.y, s.width - 8, s.height);
+        ctx.fillStyle = "#a1887f";             // wooden rods on the ends
+        ctx.fillRect(s.x, s.y - 2, 4, s.height + 4);
+        ctx.fillRect(s.x + s.width - 4, s.y - 2, 4, s.height + 4);
+        ctx.fillStyle = "#c62828";             // red ribbon
+        ctx.fillRect(s.x + s.width / 2 - 2, s.y, 4, s.height);
+      }
+    }
+
+    function drawPopups() {
+      ctx.font = "bold 16px monospace";
+      for (const p of popups) {
+        ctx.fillStyle = "rgba(255, 215, 0, " + (p.life / 40) + ")";
+        ctx.fillText(p.text, p.x, p.y);
+      }
+    }
+
+    function drawHUD() {
       ctx.fillStyle = "#f5d78e";
       ctx.font = "bold 20px monospace";
       ctx.fillText("SCORE: " + Math.floor(score), 20, 35);
+
+      ctx.textAlign = "center";
+      ctx.fillText("STAGE 2: SHURIKEN STRIKE", canvas.width / 2, 35);
+
+      ctx.textAlign = "right";
+      ctx.font = "bold 16px monospace";
+      ctx.fillText("SPEED: " + speed.toFixed(1), canvas.width - 20, 35);
+      ctx.textAlign = "left";
     }
 
     function drawGameOver() {
@@ -333,7 +600,7 @@
       ctx.fillText("GAME OVER", canvas.width / 2, 180);
       ctx.fillStyle = "white";
       ctx.font = "20px monospace";
-      ctx.fillText("Press SPACE to try again", canvas.width / 2, 230);
+      ctx.fillText("Press SPACE or tap to try again", canvas.width / 2, 230);
       ctx.textAlign = "left";
     }
 
@@ -341,9 +608,13 @@
       drawSky();
       drawRoof();
       drawObstacles();
+      drawLanterns();
+      drawScrolls();
       drawNinja();
       drawKatana();
-      drawScore();
+      drawShurikens();
+      drawPopups();
+      drawHUD();
       if (gameOver) drawGameOver();
     }
 
